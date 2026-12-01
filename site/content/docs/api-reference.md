@@ -24,7 +24,7 @@ const price = blackScholes({
 });
 ```
 
-`blackScholes` computes the price only, at full double precision. It no longer rounds to cents or computes Greeks. At zero time to expiration it returns the intrinsic value, and at zero volatility the discounted deterministic payoff `max(0, ±(S·e^(−qT) − K·e^(−rT)))`. A zero spot is valid, so a put is worth `K·e^(−rT)` there. Negative spot, time or volatility, a nonpositive strike, non-finite numbers and unknown option types throw a `RangeError`. Releases up to 0.0.20 returned a rounded price and returned 0 for these edge and invalid inputs. `calculateGreeks().price` still rounds to two decimals.
+`blackScholes` computes the price only, at full double precision. It no longer rounds to cents or computes Greeks. At zero time to expiration it returns the intrinsic value, and at zero volatility the discounted deterministic payoff `max(0, ±(S·e^(−qT) − K·e^(−rT)))`. A zero spot is valid, so a put is worth `K·e^(−rT)` there. Negative spot, time or volatility, a nonpositive strike, non-finite numbers and unknown option types throw a `RangeError`. Releases up to 0.0.21 returned a rounded price and returned 0 for these edge and invalid inputs. `calculateGreeks().price` still rounds to two decimals.
 
 ## Implied Volatility
 
