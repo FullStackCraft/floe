@@ -24,6 +24,8 @@ const price = blackScholes({
 });
 ```
 
+`blackScholes` computes the price only, at full double precision. It no longer rounds to cents or computes Greeks. At zero time to expiration it returns the intrinsic value, and at zero volatility the discounted deterministic payoff `max(0, ±(S·e^(−qT) − K·e^(−rT)))`. A zero spot is valid, so a put is worth `K·e^(−rT)` there. Negative spot, time or volatility, a nonpositive strike, non-finite numbers and unknown option types throw a `RangeError`. Releases up to 0.0.20 returned a rounded price and returned 0 for these edge and invalid inputs. `calculateGreeks().price` still rounds to two decimals.
+
 ## Implied Volatility
 
 ### calculateImpliedVolatility
@@ -46,6 +48,8 @@ const iv = calculateImpliedVolatility(
 console.log(`Implied Volatility: ${iv.toFixed(2)}%`);
 // Note: Returns IV as a percentage (e.g., 20.0 for 20% volatility)
 ```
+
+The bisection now inverts the unrounded price, so it is no longer limited to cent precision. It still returns 0 instead of throwing when the price, spot, strike or time is nonpositive or any input is not finite.
 
 ## Greeks
 
@@ -1281,3 +1285,172 @@ interface VolResponseResult {
   timestamp: number;
 }
 ```
+
+## Profit and loss
+
+All functions are synchronous and exported from `@fullstackcraftllc/floe`. The engine uses IEEE-754 doubles, full-precision European Black–Scholes–Merton pricing and a 365-day year. Round amounts when displaying them.
+
+| Entry point | Result |
+|---|---|
+| `calculatePnL(position, market, scenario?)` | One spot, signed position value, P&L, total entry cost and scenario metadata |
+| `calculatePnLCurve(position, market, options?)` | Financial points, optional roots, expiration bounds and sampled extrema |
+| `calculatePnLCurves(items, defaults?)` | Packed P&L buffer, shared grids and per-position metadata |
+| `calculatePnLSurface(position, market, options)` | Two axis vectors, width, height, P&L buffer and min/max across the grid |
+| `preparePnLPosition(position, market)` | Reusable snapshot with `calculatePoint`, `calculateCurve`, `calculateSurface`, `calculateEnvelope` and `resolveSmile` |
+
+### Positions and market context
+
+Each `PnLPosition` has one underlying, a nonempty `legs` array, optional `id`, `symbol` and nonnegative `fees`. Positive quantities are long. Negative quantities are short. Prices use a single currency.
+
+| Input | Meaning |
+|---|---|
+| `{ type: 'stock', quantity, entryPrice, id? }` | Actual signed share count and cost per share |
+| `{ type: 'option', optionType, strike, expirationTimestamp, quantity, entryPrice, multiplier?, impliedVolatility?, id? }` | Call or put, positive strike, signed contracts, premium per unit. Multiplier defaults to 100. IV is an annualized decimal. |
+| `{ spot, asOfTimestamp, riskFreeRate, dividendYield?, ivSurfaces? }` | Nonnegative reference spot, millisecond Unix time, continuously compounded annual decimal rates, optional legacy percentage surfaces |
+| `totalEntryCost` | Sum of signed units times entry price. A positive amount is a debit. A negative amount is a credit. Fees are separate. |
+| `positionValue`, `pnl` | Signed market value and profit relative to entry. The engine deducts total position fees once. Each leg result is before fees. |
+
+`scenario.spot` and `evaluationTimestamp` default to the reference state. Each option uses its own remaining time. The earliest expiry is the final supported evaluation timestamp. A front-expiration calendar curve prices the later leg with its remaining time value. An all-stock position has an open-ended horizon. Prices at the original market state can yield a profit or loss against historical entry premiums.
+
+```typescript
+import { calculatePnL, preparePnLPosition } from '@fullstackcraftllc/floe';
+import type { PnLPosition } from '@fullstackcraftllc/floe';
+
+const now = Date.now();
+const market = { asOfTimestamp: now, spot: 354, riskFreeRate: 0.04 };
+const expirationTimestamp = now + 7 * 86400000;
+const position: PnLPosition = { symbol: 'AAPL', fees: 1.50, legs: [
+  { type: 'stock', quantity: 100, entryPrice: 350 },
+  { type: 'option', optionType: 'call', strike: 360, quantity: -1,
+    entryPrice: 3, impliedVolatility: 0.25, expirationTimestamp },
+] };
+const point = calculatePnL(position, market, { spot: 355, includeLegBreakdown: true });
+const p = preparePnLPosition(position, market);
+const reference = p.calculateCurve({ evaluationTimestamp: expirationTimestamp });
+const nextDay = p.calculateCurve({ evaluationTimestamp: now + 86400000, volatilityShift: 0.05 });
+```
+
+Preparation snapshots legs and smiles, indexes strikes and expirations, and caches invariant payoff and volatility data. An expiry-only position can omit IV. A positive-time leg needs a leg IV, matching-side surface, or resolver. The callback receives a frozen leg copy. Callback closures remain under caller control.
+
+### Curves, roots and bounds
+
+`priceRange: { min, max, points }` specifies a uniform base grid. The default uses 500 points spanning the reference spot and every strike, widened on each side by a factor of `exp(±2σ√T)`, where σ is the largest baseline IV among the option legs and T the years to the earliest expiration. The widening is clamped to between 5% and 75% in log terms. Without any known IV the default runs from 80% of the lower of spot and strikes to 120% of the upper (with a one-unit minimum upper reference). Alternatively pass a nonempty strictly increasing `spots` array. Ordinary curves insert reference spot, strikes, isolated roots and finite zero-interval boundaries inside the domain. `priceRange.points` in the result is the actual count. Compact batches keep the input grid and list significant coordinates separately.
+
+`breakEvens.prices` contains isolated prices. `ranges` contains closed zero-P&L intervals. A null upper endpoint means the interval extends indefinitely. At a shared expiration the engine evaluates the payoff at spot zero and at every strike, then reads crossings from the signs at consecutive knots and from the slope of the last ray. This finds global roots and intervals even outside the plotted range. Knot values within `1024 × Number.EPSILON` times the summed magnitude of their terms count as exactly zero, so decimal premiums such as `0.1 + 0.2` cannot turn a flat zero-P&L ray into a 3e-13 profit and hide its break-even.
+
+Theoretical roots use a separate search grid containing the strikes and reference spot. Bisection refines sign changes. Local-extremum refinement searches for tangencies and pairs of crossings. Set `rootSearch: { min, max, samples, spotTolerance, pnlTolerance }` to control the search. Defaults use the plotted domain, 129 samples, a spot tolerance of 1e-8 and a monetary residual tolerance of 1e-7. The result reports the domain, method, global completeness, and whether detected brackets converged. `complete: false` applies to every numerical search. Narrow features, discontinuities, flat regions and roots outside the search can escape discovery. Numerical zero intervals are not certified.
+
+`expirationStatistics` contains `maxProfit`, `maxLoss`, and the corresponding price regions. Bounds have kind `finite` (nonnegative `amount`), `unlimited`, or `unavailable`. Mixed-expiry lifetime bounds are unavailable. `sampledStatistics` gives the minimum and maximum P&L actually calculated on the selected grid and their spots.
+
+### Volatility scenarios
+
+All P&L volatility values and shifts are decimals. `0.05` adds five percentage points. Legacy `IVSurface` values from `getIVSurfaces()` are percentages and are converted once. Supply distinct sorted strikes per expiration and option side. Smoothed values take precedence over raw values. Strike interpolation is linear with flat wings. Between observed expirations the engine interpolates total variance (IV squared times years). Beyond the tenor endpoints it holds the nearest smile's IV constant.
+
+| `volatilityModel.kind` | Assumption |
+|---|---|
+| `constant` (default) | Keep the leg's entry-independent base IV, or interpolate the reference surface if the leg has no IV. |
+| `stickyStrike` | Read the reference smile at the absolute contract strike and original tenor. |
+| `stickyMoneyness` | Read the original tenor at strike × reference spot / scenario spot. At zero spot use the upper wing. |
+| `coupled` | Add directional and absolute log-return stresses to the constant baseline. |
+| `dynamic` | Move the smile with spot moneyness, roll its tenor down to remaining time, and apply the configured stresses. Without a surface the leg IV supplies the base level. |
+
+For coupled and dynamic models, let `u = log(max(scenarioSpot / referenceSpot, 1e-8))` and `m = log(strike / referenceSpot) - u`. The finite floor defines the zero-spot stress convention. Relative models require a positive reference spot. The additive adjustment is `betaReturn*u + betaAbsReturn*abs(u) + skew*m + curvature*m*m + annualDrift*elapsedYears`. Coefficients default to zero. A parallel shift applies last. Finite negative final values floor at zero, with no arbitrary upper IV cap. Nonfinite resolved values throw.
+
+`computeVolResponseZScore().coefficients` has matching return-coefficient names. Use coefficients from an observation interval appropriate for the scenario, or state your own horizon-scaling assumption. FLOE applies no automatic statistical scaling. Regime correlation and vol-of-vol from `deriveRegimeParams()` can inform stress selection. Rolling an observed term structure forward is an assumed scenario. Transformed smiles have no forecasting or static-arbitrage guarantee.
+
+A custom resolver replaces the built-in model, then the parallel shift and floor apply. It can supply the entire IV when `baseIV` is undefined. Time fields `timeToExpiry` and `elapsedTime` are years. The two timestamp fields are Unix milliseconds.
+
+```typescript
+const custom = p.calculatePoint({
+  volatilityResolver: ({ baseIV, referenceSpot, scenarioSpot }) =>
+    (baseIV ?? 0.25) + (scenarioSpot < referenceSpot ? 0.04 : 0),
+  volatilityShift: 0.01,
+});
+const smile = p.resolveSmile(1, [340, 350, 360, 370], {
+  spot: 345, volatilityModel: { kind: 'dynamic', betaReturn: -0.25, curvature: 0.2 },
+});
+const stress = p.calculateEnvelope({ priceRange: { min: 310, max: 400, points: 100 } },
+  [-0.08, 0, 0.08].map(volatilityShift => ({ volatilityShift })));
+```
+
+`resolveSmile` substitutes each requested strike into the selected option leg. It returns decimal IVs and requires positive remaining time. Envelopes evaluate every supplied stress at every requested price and return the lowest and highest P&L. These deterministic ranges carry no probability level.
+
+### Output detail and Greeks
+
+Curves and batch rows include roots and statistics by default. Disable them with `includeBreakEvens: false` and `includeStatistics: false`. Use `includeExpirationCurve` for concurrent reference-horizon P&L, `includeLegBreakdown` for price, signed value, leg-level P&L, IV and remaining years, or `includeGreeks` for aggregate delta, gamma, theta, vega and rho. Enabling point detail in a batch adds ordinary point objects alongside the compact P&L buffer.
+
+Delta is monetary change per unit of spot, gamma per squared unit, theta per calendar day, vega per one percentage point of IV, and rho per one percentage point of rates. Signed units include contract multipliers. FLOE uses its conventional fixed-IV Greeks with their existing per-unit rounding at regular points. At deterministic payoff kinks it takes the midpoint delta, with zero gamma and vega as reporting conventions. At expiry theta and rho are zero.
+
+`greeks` hold each leg's scenario IV fixed. With `includeGreeks`, each point also carries `scenarioSensitivities: { delta, gamma, bump }`: central differences of the full scenario P&L in spot, so they include any IV change that the volatility model or resolver applies as spot moves. The bump is `1e-4 × max(spot, 1)` in spot units, one-sided at zero spot. Without spot-dependent IV the two deltas agree up to rounding. Under a coupled or dynamic model they differ by roughly vega times the model's dIV/dspot. At an expiring strike the finite-difference gamma reports the kink's slope change divided by the bump.
+
+### Batch curves and workers
+
+```typescript
+import { calculatePnLCurves } from '@fullstackcraftllc/floe';
+const batch = calculatePnLCurves([{ prepared: p }, { position, market }], {
+  evaluationTimestamp: expirationTimestamp,
+  priceRange: { min: 300, max: 400, points: 40 },
+  includeBreakEvens: true, includeStatistics: false,
+});
+const row = batch.rows[1];
+const prices = batch.grids[row.gridIndex];
+const profit = batch.pnl.subarray(row.offset, row.offset + row.length);
+// When every row has the same length, index rows directly:
+const n = batch.pointsPerCurve!;
+const third = batch.pnl.subarray(2 * n, 3 * n);
+```
+
+`calculatePnLCurves(items, defaults?)` returns `{ grids, pnl, rows, positionIds, pointsPerCurve }`. Each item is `{ position, market }` or `{ prepared }`, with optional `options` that override the batch defaults, including its own grid. Rows preserve input order and carry their `index`, position ID, symbol, `offset`, `length`, `gridIndex` and the curve metadata. `positionIds[i]` mirrors row `i`. `pointsPerCurve` is the shared row length, or `null` when lengths differ. Subarrays are zero-copy views. Rows with identical coordinates share one grid array, whether the coordinates came from equal price ranges or equal `spots`. Compact rows keep their base grid, so exact roots and strikes are listed in `significantSpots` instead of being inserted. A 100 × 50 table uses 40 KB for the P&L values, 100 × 500 uses 400 KB, and 1,000 × 500 uses 4 MB, plus coordinates and metadata.
+
+By default a failure rejects the whole call with a `RangeError` naming the first failing row in input order, for example `Batch row 7: Evaluation after earliest expiration`. Pass `onError: 'collect'` to keep going. A failed row then has an `error` message instead of curve metadata, and its span of `pnl` holds `NaN`. When its own options define no grid and its position could not be prepared, the span is empty and `gridIndex` is -1. Screener tables that evaluate every row at one horizon need this mode, because a contract expiring before the horizon cannot be valued there.
+
+```typescript
+const page = calculatePnLCurves(rows, { onError: 'collect', evaluationTimestamp: nextWeek, priceRange });
+for (const row of page.rows) {
+  // Compare with undefined: that check narrows the row type, a truthiness check does not.
+  if (row.error !== undefined) showPlaceholder(row.index, row.error);
+  else drawSparkline(page.grids[row.gridIndex], page.pnl.subarray(row.offset, row.offset + row.length), row.breakEvens);
+}
+```
+
+Inside a Web Worker, receive plain positions and built-in scenario configurations and prepare positions there. Choose deterministic callback implementations inside the worker. Functions and prepared evaluators cannot be structured-cloned. Transfer buffer ownership back to the caller as follows. The sender's transferred buffers become detached. Every typed array FLOE returns is typed as `PnLFloat64Array`, which is `Float64Array<ArrayBuffer>` on TypeScript 5.7 and later, so the transfer list type-checks without casts.
+
+```typescript
+self.postMessage(batch, { transfer: [batch.pnl.buffer, ...batch.grids.map(g => g.buffer)] });
+```
+
+Use one worker, or a small pool sized to the hardware, for a whole results page. Spawning a worker per contract costs more in startup and messaging than the curves themselves.
+
+### Two-dimensional surfaces
+
+```typescript
+const surface = p.calculateSurface({
+  x: { dimension: 'spot', values: [335, 345, 355, 365] },
+  y: { dimension: 'time', values: [now, now + 86400000, expirationTimestamp] },
+  volatilityShift: 0.02,
+});
+const rowOneColumnTwo = surface.pnl[1 * surface.width + 2];
+```
+
+Each axis is a distinct dimension with finite, strictly increasing coordinates. Use spot in currency per share, time as **absolute Unix milliseconds**, and volatility shift in additive decimal units. Set the third dimension in the scenario. An unspecified fixed spot defaults to the market spot. Both axis vectors and the row-major values are transferable Float64Arrays. Surface metadata uses the first axis coordinates for time and shift when those vary. A 200 × 100 grid uses 160 KB of P&L values. Generate surfaces only when needed.
+
+### Performance and model scope
+
+Start screener rows with 30–50 expiration points and prepare positions once for interactive sliders. Request detailed theoretical curves on demand and generate surfaces only when a view needs them. A worker or small pool can serve large pages. Use request IDs to discard stale results during rapid changes.
+
+Run `npm run benchmark:pnl` for reproducible Node CPU, heap and ArrayBuffer measurements. It reports the median, p95 and maximum of 25 runs after five warm-ups, plus evaluation counts and output sizes. Medians measured on an Apple M3 Max with Node 23 (hardware-dependent, never a pass/fail criterion):
+
+| Workload | Median |
+|---|---:|
+| 100 expiration curves × 50 points | 0.54 ms |
+| 100 expiration curves × 500 points | 1.6 ms |
+| 1 theoretical curve × 501 points, with roots and statistics | 0.25 ms |
+| 100 theoretical curves × 500 points, one leg / four legs | 4.3 ms / 11.7 ms |
+| 100 four-leg curves × 500 points, coupled IV | 17 ms |
+| 1 spot/time surface, 200 × 100 | 2.0 ms |
+| 100 spot/time surfaces, 200 × 100 | 132 ms |
+| 100,000 prices: `blackScholes` / `calculateGreeks` | 4.9 ms / 7.9 ms |
+
+For the target browser, open the **Batch P&L — 100 Positions** playground example. It warms up, times 15 runs with `performance.now()` and prints the median and slowest run. Repeat on representative hardware and time rendering separately from evaluation.
+
+European pricing approximates American-style equity options. Scenarios omit early exercise, assignment, discrete dividend payments, slippage, liquidity, tax, margin, collateral and interest on collateral. They stop at the earliest expiration because valuation beyond settlement can depend on exercise decisions and the price path. Continuous dividend yield enters the theoretical price only.

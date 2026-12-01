@@ -1,28 +1,8 @@
 import { BlackScholesParams, Greeks, OptionType, MILLISECONDS_PER_YEAR, DAYS_PER_YEAR } from '../types';
 import { cumulativeNormalDistribution, normalPDF } from '../utils/statistics';
 
-/**
- * Calculate option price using Black-Scholes model
- * 
- * @param params - Black-Scholes parameters
- * @returns Option price
- * 
- * @example
- * ```typescript
- * const price = blackScholes({
- *   spot: 100,
- *   strike: 105,
- *   timeToExpiry: 0.25,
- *   volatility: 0.20,
- *   riskFreeRate: 0.05,
- *   optionType: 'call'
- * });
- * ```
- */
-export function blackScholes(params: BlackScholesParams): number {
-  const greeks = calculateGreeks(params);
-  return greeks.price;
-}
+import { blackScholes } from './price';
+export { blackScholes };
 
 /**
  * Calculate complete option Greeks using Black-Scholes-Merton model
@@ -227,7 +207,18 @@ export function calculateImpliedVolatility(
   timeToExpiry: number,
   optionType: OptionType
 ): number {
-  // Sanity checks
+  // Sanity checks. Non-finite inputs keep this function's non-throwing contract even though
+  // blackScholes() now rejects them, so getIVSurfaces() can skip unusable quotes.
+  if (
+    !Number.isFinite(price) ||
+    !Number.isFinite(spot) ||
+    !Number.isFinite(strike) ||
+    !Number.isFinite(riskFreeRate) ||
+    !Number.isFinite(dividendYield) ||
+    !Number.isFinite(timeToExpiry)
+  ) {
+    return 0;
+  }
   if (price <= 0 || spot <= 0 || strike <= 0 || timeToExpiry <= 0) {
     return 0;
   }

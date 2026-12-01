@@ -4,6 +4,7 @@ import matter from "gray-matter";
 import { remark } from "remark";
 import html from "remark-html";
 import gfm from "remark-gfm";
+import { readExample } from "./example-source";
 
 const docsDirectory = path.join(process.cwd(), "content/docs");
 const examplesDirectory = path.join(process.cwd(), "content/examples");
@@ -82,22 +83,47 @@ function extractToc(content: string): TocItem[] {
   return toc;
 }
 
+/** Heading text as written in markdown, from remark's HTML: tags removed and entities decoded. */
+function headingText(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, '')
+    .replace(/&#x26;|&amp;/g, '&')
+    .replace(/&#x3C;|&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#x22;|&quot;/g, '"')
+    .trim();
+}
+
 /**
- * Add IDs to heading tags in HTML
+ * Add IDs to heading tags in HTML. Each TOC entry takes the first heading of its level without an id
+ * whose text matches, ignoring inline code backticks, so `P&L` and `fn()` headings get anchors too.
  */
 function addHeadingIds(html: string, toc: TocItem[]): string {
   let result = html;
-  
+
   for (const item of toc) {
-    // Match the heading tag and add id attribute
     const headingTag = `h${item.level}`;
-    // Escape special regex characters in the text
-    const escapedText = item.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`<${headingTag}>\\s*${escapedText}\\s*</${headingTag}>`, 'i');
-    result = result.replace(regex, `<${headingTag} id="${item.id}">${item.text}</${headingTag}>`);
+    const text = item.text.replace(/`/g, '');
+    let done = false;
+    result = result.replace(new RegExp(`<${headingTag}>([\\s\\S]*?)</${headingTag}>`, 'gi'), (match, inner: string) => {
+      if (done || headingText(inner) !== text) return match;
+      done = true;
+      return `<${headingTag} id="${item.id}">${inner}</${headingTag}>`;
+    });
   }
-  
+
   return result;
+}
+
+/**
+ * Replace `<!-- include-example vanilla.ts -->` lines with that file from src/examples/pnl as a code
+ * block, so recipes always show the exact source the examples page and playground run.
+ */
+function includeExamples(markdown: string): string {
+  return markdown.replace(/^<!-- include-example (\S+) -->$/gm, (_, file: string) => {
+    const language = file.endsWith(".tsx") ? "tsx" : "typescript";
+    return "````" + language + "\n" + readExample(file).trimEnd() + "\n````";
+  });
 }
 
 async function getMarkdownContent(directory: string, slug: string): Promise<DocContent | null> {
@@ -108,7 +134,8 @@ async function getMarkdownContent(directory: string, slug: string): Promise<DocC
   }
 
   const fileContents = fs.readFileSync(fullPath, "utf8");
-  const { data, content } = matter(fileContents);
+  const { data, content: source } = matter(fileContents);
+  const content = includeExamples(source);
 
   // Extract TOC before processing
   const toc = extractToc(content);

@@ -66,3 +66,23 @@ All functions use structured parameter objects for clarity and full TypeScript t
 
 - Read the [API Reference](/documentation/api-reference) for complete function documentation
 - Check out [Examples](/examples) for real-world usage patterns
+
+## Calculate an expiration payoff
+
+Supply entry premiums per unit, contract counts and one reference timestamp. This illustrative AAPL trade uses a $3 entry premium and the default 100-share multiplier.
+
+```typescript
+import { calculatePnLCurve } from '@fullstackcraftllc/floe';
+
+const now = Date.now();
+const expirationTimestamp = now + 7 * 86400000;
+const curve = calculatePnLCurve({
+  symbol: 'AAPL',
+  legs: [{ type: 'option', optionType: 'call', strike: 355, expirationTimestamp, quantity: 1, entryPrice: 3 }],
+}, { spot: 354, asOfTimestamp: now, riskFreeRate: 0.04 }, { evaluationTimestamp: expirationTimestamp });
+
+console.log(curve.breakEvens?.prices); // [358]
+console.log(curve.expirationStatistics?.maxLoss); // { kind: 'finite', amount: 300 }
+```
+
+Explore all strategies, volatility models and simulator controls in [Profit & Loss Analysis](../examples/profit-and-loss).

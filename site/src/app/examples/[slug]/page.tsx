@@ -1,3 +1,4 @@
+import { PnLExamples } from "@/components/PnLExamples";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getExampleBySlug, getAllExampleSlugs } from "@/lib/markdown";
@@ -45,6 +46,7 @@ export default async function ExamplePage({ params }: PageProps) {
               className="prose prose-gray max-w-none"
               dangerouslySetInnerHTML={{ __html: highlightedHtml }} 
             />
+            {slug === "profit-and-loss" && <PnLExamples />}
           </article>
 
           {/* Sidebar TOC - hidden on mobile, sticky on desktop */}

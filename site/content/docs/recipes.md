@@ -105,3 +105,67 @@ console.log(`Theta: ${greeks.theta.toFixed(4)} per day`);
 console.log(`Vega: ${greeks.vega.toFixed(4)} per 1% vol`);
 ```
 
+
+## Price an AAPL calendar at its front expiration
+
+The short call expires in seven days. The long call has 23 days left at that horizon. FLOE prices both legs at the same hypothetical spot and returns the sampled extrema and break-even search domain.
+
+```typescript
+import { preparePnLPosition } from '@fullstackcraftllc/floe';
+const now = Date.now(), day = 86400000;
+const market = { asOfTimestamp: now, spot: 354, riskFreeRate: 0.04 };
+const call = { type: 'option', optionType: 'call', strike: 355, impliedVolatility: 0.25 } as const;
+const spread = preparePnLPosition({ symbol: 'AAPL', legs: [
+  { ...call, quantity: -1, entryPrice: 4, expirationTimestamp: now + 7 * day },
+  { ...call, quantity: 1, entryPrice: 9, expirationTimestamp: now + 30 * day },
+] }, market);
+const front = spread.calculateCurve({ evaluationTimestamp: spread.earliestExpiration! });
+console.log(front.breakEvens, front.sampledStatistics);
+const stress = spread.calculateEnvelope({ spots: [340, 350, 360, 370] },
+  [-0.05, 0, 0.05].map(volatilityShift => ({ volatilityShift })));
+console.log(stress.minPnL, stress.maxPnL);
+```
+
+
+## Interactive P&L chart in vanilla TypeScript
+
+The full source of the vanilla TypeScript simulator on the [profit and loss example](../examples/profit-and-loss) page and in the [playground](../playground). It fetches the latest AAPL trade, builds illustrative positions around that price, and draws them as an area chart: green where the position makes money, red where it loses, with yellow dots at break-evens. Move the pointer over the chart, drag a finger across it, or focus it and use the arrow keys to get a vertical line and a small label window with the price, its change from the current price, and each curve's P&L at that point.
+
+`chart.ts` has no framework code. It turns curves into SVG marks and works out the hover line and label. It also lays the chart out at its rendered width, so the text stays full size on a phone. The React version below reuses it unchanged.
+
+Mount the simulator on any element (`index.ts`):
+
+<!-- include-example mount.ts -->
+
+`vanilla.ts` builds the controls and handles pointer and keyboard input:
+
+<!-- include-example vanilla.ts -->
+
+`chart.ts` draws the axes, shaded curve, lines, break-evens, hover line and label window:
+
+<!-- include-example chart.ts -->
+
+`model.ts` selects a strategy, applies the controls and formats the statistics. `strategies.ts` and `quote.ts` fetch the quote and build the positions. If the quote request fails, the example uses a stored closing price instead.
+
+<details>
+<summary>model.ts, strategies.ts and quote.ts</summary>
+
+<!-- include-example model.ts -->
+
+<!-- include-example strategies.ts -->
+
+<!-- include-example quote.ts -->
+
+</details>
+
+## Interactive P&L chart in React
+
+The same simulator as a React component. It shares `chart.ts`, `model.ts`, `strategies.ts` and `quote.ts` with the vanilla TypeScript version above. Only the rendering differs. `Plot` also works on its own: pass it any curves from `calculateCurve` and the current price.
+
+Load the data, then render the simulator (`App.tsx`):
+
+<!-- include-example App.tsx -->
+
+`react.tsx` holds the `Plot`, `Stats` and `Simulator` components:
+
+<!-- include-example react.tsx -->

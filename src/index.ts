@@ -208,3 +208,6 @@ export type {
   OptionsScreenerRequest,
   OptionsScreenerResponse,
 } from './apiclient';
+
+// Option and stock profit and loss scenarios
+export * from './pnl';

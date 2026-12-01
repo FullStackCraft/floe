@@ -23,7 +23,7 @@ export default function Home() {
             floe
           </h1>
           <p className="text-lg md:text-xl text-gray-600 max-w-2xl mx-auto leading-relaxed">
-            Zero-dependency TypeScript functions for options flow: Black-Scholes, greeks, IV surfaces, dealer exposures, implied PDFs, and more, with a clean, type-safe API. Broker agnostic. Stream data from a variety of brokers with a uniform API. Built for use in trading platforms and fintech applications.
+            Zero-dependency TypeScript functions for options flow: Black-Scholes, greeks, IV surfaces, dealer exposures, implied PDFs, and multi-leg P&L scenarios, with a clean, type-safe API. Broker agnostic. Stream data from a variety of brokers with a uniform API. Built for use in trading platforms and fintech applications.
           </p>
           <div className="mt-6">
             <a
@@ -59,7 +59,7 @@ export default function Home() {
               Examples
             </h2>
             <p className="text-gray-600">
-              Live, real-world code examples demonstrating Black-Scholes pricing, Greeks calculations, and dealer exposures.
+              Live, real-world code examples demonstrating Black-Scholes pricing, Greeks, dealer exposures, and options strategy P&L.
             </p>
           </Link>
 

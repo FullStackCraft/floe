@@ -41,8 +41,8 @@ describe('blackScholes', () => {
       optionType: 'call',
     });
 
-    // At expiry with zero time, returns 0 due to safety check
-    expect(callPrice).toBe(0);
+    // At expiration the premium equals intrinsic value.
+    expect(callPrice).toBe(10);
   });
 
   it('should satisfy put-call parity', () => {
