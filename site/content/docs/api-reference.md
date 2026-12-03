@@ -1454,3 +1454,78 @@ Run `npm run benchmark:pnl` for reproducible Node CPU, heap and ArrayBuffer meas
 For the target browser, open the **Batch P&L — 100 Positions** playground example. It warms up, times 15 runs with `performance.now()` and prints the median and slowest run. Repeat on representative hardware and time rendering separately from evaluation.
 
 European pricing approximates American-style equity options. Scenarios omit early exercise, assignment, discrete dividend payments, slippage, liquidity, tax, margin, collateral and interest on collateral. They stop at the earliest expiration because valuation beyond settlement can depend on exercise decisions and the price path. Continuous dividend yield enters the theoretical price only.
+
+## Trade metrics
+
+Textbook risk and return measures. The primitives take plain numbers. `calculatePositionMetrics` takes the same position, market context and scenario as the P&L functions. Probabilities and returns are decimals, so 0.72 means 72%. Invalid inputs throw a `RangeError`.
+
+| Function | Definition |
+|---|---|
+| `rewardToRiskRatio(profit, loss)` | profit ÷ loss |
+| `kellyFraction(probability, payoffRatio)` | Kelly criterion f* = p − (1 − p) / b. A negative fraction means a negative edge. |
+| `annualizedReturn(periodReturn, days, { compounding?, daysPerYear? })` | Simple `r · 365 / days` by default, or compound `(1 + r)^(365 / days) − 1` |
+| `probabilityOfFinishingAbove(price, params)` | P(S<sub>T</sub> > price) for a lognormal price, N(d₂) |
+| `probabilityOfFinishingBelow(price, params)` | P(S<sub>T</sub> < price), N(−d₂) |
+| `probabilityOfFinishingBetween(lower, upper, params)` | P(lower < S<sub>T</sub> < upper). `upper` may be `Infinity`. |
+
+`params` is `{ spot, volatility, timeToExpiry, riskFreeRate, dividendYield?, drift? }`. The drift defaults to `riskFreeRate − dividendYield`, the risk-neutral measure, so `probabilityOfFinishingAbove(K, params)` is the probability that a call struck at K finishes in the money.
+
+### calculatePositionMetrics
+
+```typescript
+import { calculatePositionMetrics } from '@fullstackcraftllc/floe';
+
+const metrics = calculatePositionMetrics(position, market, { spot: 350, volatilityShift: 0.05 });
+console.log(metrics.probabilityOfProfit, metrics.expectedValue, metrics.kellyFraction);
+```
+
+| Field | Meaning |
+|---|---|
+| `maxProfit`, `maxLoss`, `breakEvens`, `profitRegions` | At the earliest expiration, from the entry prices |
+| `probabilityOfProfit` | Probability that the P&L at the earliest expiration is positive |
+| `expectedValue` | Expected P&L over the whole price distribution |
+| `averageProfit`, `averageLoss` | Expected profit given a profit, and expected loss given a loss |
+| `rewardToRiskRatio` | `maxProfit ÷ maxLoss`, or null unless both are finite |
+| `kellyFraction` | W − (1 − W) / R, with W the probability of profit and R = `averageProfit ÷ averageLoss`. Null without both a profit and a loss. |
+| `totalEntryCost` | Net entry cost from the entry prices, before fees. Positive is a net debit. |
+| `daysToExpiration`, `greeks` | At the scenario's spot and time |
+| `volatility`, `drift`, `method` | The distribution used and how it was evaluated |
+
+The price at the earliest expiration is lognormal from the scenario's spot and time. Its volatility is the mean scenario IV of the legs expiring then, unless you pass `volatility`. With the default risk-neutral drift, a position entered at fair value has an expected value near zero, because the expectation is the forward value of the theoretical price less the entry cost. Pass a `drift`, or a forecast `volatility` such as one from `computeRealizedVolatility`, for a real-world view.
+
+When every option expires together the payoff is piecewise linear and every result is exact (`method: 'analytic'`). Positions with later expirations, such as calendars, are measured at the front expiration (`method: 'numerical'`). Later legs are valued with the scenario's volatility model, at no less than intrinsic value, as American-style options would be. Their maximum profit and loss are the extremes of that curve, and their expectations are integrated over ±8 standard deviations. Stock-only positions have no horizon, so their probability fields are null.
+
+## Margin requirements
+
+### calculateMarginRequirement
+
+Strategy-based initial margin under Regulation T and Cboe Rule 10.3, following the [Cboe Margin Manual](https://cdn.cboe.com/resources/membership/Margin_Manual.pdf). These are exchange minimums. FINRA Rule 4210 sets comparable requirements, and brokers may require more.
+
+```typescript
+import { calculateMarginRequirement } from '@fullstackcraftllc/floe';
+
+const margin = calculateMarginRequirement(position, market, { account: 'margin' });
+console.log(margin.initialRequirement, margin.netRequirement, margin.components);
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `account` | `'margin'` | `'cash'` applies cash-account rules |
+| `broadBasedIndex` | `false` | 15% instead of 20% for uncovered shorts on a broad-based index or an ETF tracking one |
+| `leverageFactor` | `1` | Multiplies the uncovered-short percentages for leveraged ETFs and ETNs |
+| `exerciseStyle` | `'american'` | `'european'` allows cash-settled index spreads that expire together in a cash account |
+
+| Position | Margin account | Cash account |
+|---|---|---|
+| Long option, 9 months or less | 100% of cost | 100% |
+| Long option, more than 9 months | 75% of cost | 100% |
+| Uncovered short call | Proceeds + max(20% of the underlying − out-of-the-money amount, 10% of the underlying) | Not permitted |
+| Uncovered short put | Proceeds + max(20% of the underlying − out-of-the-money amount, 10% of the strike) | Strike × multiplier in cash |
+| Short call and short put | The greater requirement + the other side's proceeds | Short put in cash. The short call needs stock. |
+| Long stock, short stock | 50%, 150% | 100%, not permitted |
+| Short calls against long stock, short puts against short stock | None on the option | Covered calls only |
+| Spreads | The lesser of the shorts' uncovered requirement or the maximum potential loss, plus the longs in full | European cash-settled index spreads only: the maximum potential loss plus the longs |
+
+The maximum potential loss nets the options' intrinsic values at every strike in the spread and takes the greatest loss. Each short pairs with a long of the same type that expires on or after it. The result is the lower of the paired treatment and margining every leg separately.
+
+`initialRequirement` includes 100% of short option proceeds where the rule does. `netRequirement` subtracts the proceeds that may be applied, which leaves the cash the position calls for. Proceeds from a cash-secured put are not applied. `components` lists each rule with its legs and amount. Option values are the legs' entry prices, and the underlying value is `market.spot`. Maintenance margin, portfolio margin, box-spread loan value and account-level minimums are not included.

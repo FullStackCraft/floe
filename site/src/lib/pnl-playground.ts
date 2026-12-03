@@ -31,6 +31,7 @@ function localPackage(): Record<string, SandpackFile> {
   };
   const modules: Record<string, string[] | undefined> = {
     pnl: undefined,
+    metrics: undefined,
     blackscholes: undefined,
     types: undefined,
     utils: ['statistics.ts'],
@@ -42,7 +43,10 @@ function localPackage(): Record<string, SandpackFile> {
       add(`${dir}/${file}`, fs.readFileSync(path.join(library, dir, file), 'utf8'));
     }
   }
-  add('index.ts', "export * from './pnl';\nexport * from './types';\nexport * from './blackscholes';\n");
+  add(
+    'index.ts',
+    "export * from './pnl';\nexport * from './metrics';\nexport * from './types';\nexport * from './blackscholes';\n"
+  );
   files[`/node_modules/${PACKAGE}/package.json`] = {
     code: JSON.stringify({ name: PACKAGE, version: '0.0.0-local', main: './index.js' }),
     hidden: true,
@@ -101,6 +105,16 @@ export function pnlPlayground(): Record<string, PlaygroundExample> {
       'Batch P&L — 100 Positions',
       'Time 100 screener curves with performance.now() and inspect the packed Float64Array.',
       'batch.ts'
+    ),
+    'trade-metrics': consoleExample(
+      'Trade Metrics & Probabilities',
+      'Lognormal finishing probabilities, POP, expected value, Kelly fraction, reward-to-risk and annualized returns.',
+      'metrics.ts'
+    ),
+    'margin-requirements': consoleExample(
+      'Margin Requirements — Reg T & Cash',
+      'Compare Cboe / Reg T strategy-based margin, cash-account rules, index spreads and leveraged ETFs.',
+      'margin.ts'
     ),
     'pnl-vanilla': {
       title: 'Interactive P&L Simulator — Vanilla TypeScript',

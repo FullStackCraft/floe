@@ -1,3 +1,4 @@
+import { MetricsExamples } from "@/components/MetricsExamples";
 import { PnLExamples } from "@/components/PnLExamples";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -47,6 +48,7 @@ export default async function ExamplePage({ params }: PageProps) {
               dangerouslySetInnerHTML={{ __html: highlightedHtml }} 
             />
             {slug === "profit-and-loss" && <PnLExamples />}
+            {slug === "trade-metrics-and-margin" && <MetricsExamples />}
           </article>
 
           {/* Sidebar TOC - hidden on mobile, sticky on desktop */}

@@ -7,7 +7,7 @@ export function intrinsicValue(spot: number, strike: number, type: OptionType): 
 
 // West's rational normal-tail approximation preserves small OTM premiums and
 // avoids subtracting two nearly equal probabilities in the negative tail.
-function normalCDF(x: number): number {
+export function normalCDF(x: number): number {
   const z = Math.abs(x);
   if (z > 38) return x > 0 ? 1 : 0;
   let tail: number;

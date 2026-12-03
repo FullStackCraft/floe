@@ -127,6 +127,58 @@ console.log(stress.minPnL, stress.maxPnL);
 ```
 
 
+## Recalculate trade metrics and margin for a scenario
+
+A scenario can describe a position you already hold, or one you would enter at that state. Holding keeps the entry prices and measures the probabilities from the scenario. Entering reprices the legs first.
+
+```typescript
+import {
+  annualizedReturn,
+  calculateMarginRequirement,
+  calculatePnL,
+  calculatePositionMetrics,
+  MILLISECONDS_PER_DAY,
+} from '@fullstackcraftllc/floe';
+import type { PnLMarketContext, PnLPosition } from '@fullstackcraftllc/floe';
+
+const now = Date.now();
+const expirationTimestamp = now + 30 * MILLISECONDS_PER_DAY;
+const market: PnLMarketContext = { spot: 100, asOfTimestamp: now, riskFreeRate: 0.04 };
+const put = { type: 'option', optionType: 'put', expirationTimestamp } as const;
+const position: PnLPosition = { legs: [
+  { ...put, strike: 95, quantity: -1, entryPrice: 1.6, impliedVolatility: 0.3 },
+  { ...put, strike: 90, quantity: 1, entryPrice: 0.7, impliedVolatility: 0.34 },
+] };
+
+// At entry: probability of profit, expected value, Kelly, Reg T margin and the annualized return on it.
+const entry = calculatePositionMetrics(position, market);
+const margin = calculateMarginRequirement(position, market);
+const annualized =
+  entry.maxProfit.kind === 'finite' && margin.netRequirement
+    ? annualizedReturn(entry.maxProfit.amount / margin.netRequirement, entry.daysToExpiration!)
+    : null;
+
+// Holding: ten days on, spot at 97 and IV five points higher.
+const scenario = { spot: 97, evaluationTimestamp: now + 10 * MILLISECONDS_PER_DAY, volatilityShift: 0.05 };
+const held = calculatePositionMetrics(position, market, scenario);
+
+// Entering at that state instead: reprice the legs, then measure from the new market.
+const point = calculatePnL(position, market, { ...scenario, includeLegBreakdown: true });
+const repriced: PnLPosition = {
+  legs: position.legs.map((leg, i) => {
+    const { theoreticalPrice, impliedVolatility } = point.legs![i];
+    return leg.type === 'option'
+      ? { ...leg, entryPrice: theoreticalPrice, impliedVolatility }
+      : { ...leg, entryPrice: theoreticalPrice };
+  }),
+};
+const later = { ...market, spot: scenario.spot, asOfTimestamp: scenario.evaluationTimestamp };
+const reentry = calculatePositionMetrics(repriced, later);
+const reentryMargin = calculateMarginRequirement(repriced, later);
+console.log(entry.probabilityOfProfit, margin.netRequirement, annualized, held.probabilityOfProfit, reentry.kellyFraction, reentryMargin.netRequirement);
+```
+
+
 ## Interactive P&L chart in vanilla TypeScript
 
 The full source of the vanilla TypeScript simulator on the [profit and loss example](../examples/profit-and-loss) page and in the [playground](../playground). It fetches the latest AAPL trade, builds illustrative positions around that price, and draws them as an area chart: green where the position makes money, red where it loses, with yellow dots at break-evens. Move the pointer over the chart, drag a finger across it, or focus it and use the arrow keys to get a vertical line and a small label window with the price, its change from the current price, and each curve's P&L at that point.

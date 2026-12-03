@@ -102,8 +102,35 @@ export function expirationPayoff(legs: readonly PnLLeg[], fees: number) {
       maxLossRegions: loss.regions,
     };
   }
+  // Linear pieces split at the break-evens, so the P&L keeps one sign inside each piece.
+  function linearPieces(): PayoffPiece[] {
+    const pieces: PayoffPiece[] = [];
+    const push = (min: number, max: number | null, x: number, y: number, slope: number, sign: number) =>
+      pieces.push({ min, max, intercept: y - slope * x, slope, sign: Math.sign(sign) as PayoffPiece['sign'] });
+    for (let i = 0; i < last; i++) {
+      const x = xs[i],
+        y = ys[i],
+        next = ys[i + 1];
+      const slope = (next - y) / (xs[i + 1] - x);
+      if (y !== 0 && next !== 0 && y < 0 !== next < 0) {
+        const root = x + ((xs[i + 1] - x) * y) / (y - next);
+        push(x, root, x, y, slope, y);
+        push(root, xs[i + 1], x, y, slope, next);
+      } else push(x, xs[i + 1], x, y, slope, y !== 0 ? y : next);
+    }
+    const x = xs[last],
+      y = ys[last];
+    if (y !== 0 && finalSlope !== 0 && y < 0 !== finalSlope < 0) {
+      const root = x - y / finalSlope;
+      push(x, root, x, y, finalSlope, y);
+      push(root, null, x, y, finalSlope, finalSlope);
+    } else push(x, null, x, y, finalSlope, y !== 0 ? y : finalSlope);
+    return pieces;
+  }
+
   let roots: PnLBreakEvens | undefined;
   let statistics: PnLExpirationStatistics | undefined;
+  let pieces: PayoffPiece[] | undefined;
   return {
     get roots() {
       return (roots ??= breakEvens());
@@ -111,5 +138,17 @@ export function expirationPayoff(legs: readonly PnLLeg[], fees: number) {
     get statistics() {
       return (statistics ??= bounds());
     },
+    get pieces() {
+      return (pieces ??= linearPieces());
+    },
   };
+}
+
+/** P&L = intercept + slope · spot on [min, max]. `sign` is 1 for a profit, −1 for a loss and 0 when flat at zero. */
+export interface PayoffPiece {
+  min: number;
+  max: number | null;
+  intercept: number;
+  slope: number;
+  sign: -1 | 0 | 1;
 }

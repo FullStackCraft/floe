@@ -211,3 +211,6 @@ export type {
 
 // Option and stock profit and loss scenarios
 export * from './pnl';
+
+// Trade metrics and strategy-based margin
+export * from './metrics';

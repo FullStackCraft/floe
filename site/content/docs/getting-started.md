@@ -59,6 +59,7 @@ floe provides these main categories of functions:
 6. **Implied PDF** - Risk-neutral probability density function from option prices
 7. **Real-Time Data** - Broker-agnostic streaming of normalized options data via `FloeClient`
 8. **Vol Response** - Expanding-window regression to classify whether IV is bid or offered relative to the price path via `computeVolResponseZScore()`
+9. **P&L, Trade Metrics & Margin** - Multi-leg scenario payoffs, probability of profit, expected value, Kelly sizing, and Reg T / Cboe strategy-based margin
 
 All functions use structured parameter objects for clarity and full TypeScript type safety.
 
@@ -85,4 +86,4 @@ console.log(curve.breakEvens?.prices); // [358]
 console.log(curve.expirationStatistics?.maxLoss); // { kind: 'finite', amount: 300 }
 ```
 
-Explore all strategies, volatility models and simulator controls in [Profit & Loss Analysis](../examples/profit-and-loss).
+Explore all strategies, volatility models and simulator controls in [Profit & Loss Analysis](../examples/profit-and-loss), and probability of profit, expected value, Kelly sizing and Reg T margin in [Trade Metrics & Margin](../examples/trade-metrics-and-margin).

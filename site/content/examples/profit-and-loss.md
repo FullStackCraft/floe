@@ -10,4 +10,4 @@ Select a strategy and explore its legs, expiration payoff (front-leg expiration 
 
 Green and red shading indicate profit and loss, the dashed line marks the current AAPL price, and yellow dots indicate break-evens. Inspect any chart using your mouse, touchscreen, or keyboard arrow keys.
 
-Expand the sections below to explore time decay, volatility smile dynamics, stress envelopes, heatmaps, and all 18 strategies. Both simulator implementations are available in the [playground](../playground), with complete source code in the [recipes](../documentation/recipes).
+Expand the sections below to explore time decay, volatility smile dynamics, stress envelopes, heatmaps, and all 18 strategies. Both simulator implementations are available in the [playground](../playground), with complete source code in the [recipes](../documentation/recipes). For probability of profit, expected value, Kelly sizing, and Reg T margin on these same strategies, see [Trade Metrics & Margin](./trade-metrics-and-margin).

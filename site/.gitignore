@@ -23,3 +23,6 @@ out/
 # Misc
 *.tsbuildinfo
 next-env.d.ts
+
+# Local Netlify folder
+.netlify
