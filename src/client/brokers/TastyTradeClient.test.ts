@@ -291,6 +291,141 @@ describe('TastyTradeClient', () => {
     expect(ws.sentOfType('FEED_SUBSCRIPTION')).toHaveLength(1);
   });
 
+  describe('DxLink heartbeat', () => {
+    const timeout = { type: 'ERROR', channel: 0, error: 'TIMEOUT', message: 'The timeout for KEEPALIVE has been reached.' };
+    const browser = globalThis as typeof globalThis & { document?: EventTarget; window?: EventTarget; Worker?: unknown };
+    const original = { document: browser.document, window: browser.window, Worker: browser.Worker };
+
+    afterEach(() => {
+      clients.forEach(client => client.disconnect());
+      clients = [];
+      for (const key of ['document', 'window', 'Worker'] as const) {
+        if (original[key] === undefined) delete browser[key];
+        else Object.assign(browser, { [key]: original[key] });
+      }
+      jest.useRealTimers();
+    });
+
+    async function start() {
+      jest.useFakeTimers();
+      const connecting = connectClient();
+      await jest.advanceTimersByTimeAsync(2);
+      return connecting;
+    }
+
+    it('keeps Node streams alive, deduplicates feed and timer sends, and stops on disconnect', async () => {
+      const { client, ws } = await start();
+      await jest.advanceTimersByTimeAsync(20_000);
+      expect(ws.sentOfType('KEEPALIVE')).toEqual([{ type: 'KEEPALIVE', channel: 0 }]);
+      jest.setSystemTime(Date.now() + 22_000);
+      ws.receive({ type: 'KEEPALIVE', channel: 0 });
+      ws.receive({ type: 'KEEPALIVE', channel: 0 });
+      expect(ws.sentOfType('KEEPALIVE')).toHaveLength(2);
+      client.disconnect();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('uses worker wake-ups in a hidden tab, then handles visibility and frozen-page recovery once', async () => {
+      const doc = Object.assign(new EventTarget(), { hidden: true });
+      browser.document = doc;
+      browser.window = new EventTarget();
+      const worker = { onmessage: null as (() => void) | null, terminate: jest.fn() };
+      browser.Worker = jest.fn(() => worker);
+      const { client, ws } = await start();
+      const disconnected = jest.fn();
+      client.on('disconnected', disconnected);
+      const oldTick = worker.onmessage!;
+      expect(jest.getTimerCount()).toBe(0);
+      jest.setSystemTime(Date.now() + 20_000);
+      oldTick();
+      oldTick();
+      expect(ws.sentOfType('KEEPALIVE')).toHaveLength(1);
+      jest.setSystemTime(Date.now() + 21_000);
+      doc.hidden = false;
+      doc.dispatchEvent(new Event('visibilitychange'));
+      expect(ws.sentOfType('KEEPALIVE')).toHaveLength(2);
+      jest.setSystemTime(Date.now() + 65_000);
+      doc.dispatchEvent(new Event('resume'));
+      browser.window.dispatchEvent(new Event('pageshow'));
+      expect(worker.terminate).toHaveBeenCalledTimes(1);
+      expect(disconnected).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(2);
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      const second = latestSocket();
+      second.handshake();
+      jest.setSystemTime(Date.now() + 21_000);
+      oldTick();
+      expect(second.sentOfType('KEEPALIVE')).toHaveLength(0);
+      client.disconnect();
+      expect(worker.terminate).toHaveBeenCalledTimes(2);
+      expect(worker.onmessage).toBeNull();
+      doc.dispatchEvent(new Event('resume'));
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each(['blocked', 'failed'])('falls back to one interval if the worker is %s', async mode => {
+      browser.document = new EventTarget();
+      const worker = { onerror: null as null | ((event: Event) => void), terminate: jest.fn() };
+      browser.Worker = jest.fn(() => {
+        if (mode === 'blocked') throw new Error('CSP');
+        return worker;
+      });
+      const { client, ws } = await start();
+      if (mode === 'failed') {
+        worker.onerror!(new Event('error'));
+        expect(worker.terminate).toHaveBeenCalledTimes(1);
+      }
+      expect(jest.getTimerCount()).toBe(1);
+      await jest.advanceTimersByTimeAsync(40_000);
+      expect(ws.sentOfType('KEEPALIVE')).toHaveLength(2);
+      client.disconnect();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('recovers a keepalive timeout without waiting for close or surfacing a terminal error', async () => {
+      const { client, ws } = await start();
+      const errors = jest.fn();
+      client.on('error', errors);
+      client.subscribe(['SPY']);
+      ws.receive(timeout);
+      ws.serverClose();
+      await jest.advanceTimersByTimeAsync(2);
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      const second = latestSocket();
+      second.handshake();
+      expect(second.sentOfType('FEED_SUBSCRIPTION')).toHaveLength(1);
+      expect(errors).not.toHaveBeenCalled();
+      second.receive({ ...timeout, message: 'Channel setup timed out' });
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(client.isConnected()).toBe(true);
+    });
+
+    it('reports an exhausted reconnect budget instead of hiding permanent failures', async () => {
+      const { client, ws } = await connectClient({ maxReconnectAttempts: 1 });
+      const errors = jest.fn();
+      client.on('error', errors);
+      fetchMock.mockRejectedValueOnce(new Error('offline'));
+      ws.receive(timeout);
+      await waitFor(() => errors.mock.calls.length > 0);
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(errors.mock.calls[0][0].message).toMatch(/Max reconnection attempts/);
+      expect(client.isConnected()).toBe(false);
+    });
+
+    it('does not reopen a stream when disconnected during the reconnect token request', async () => {
+      const { client, ws } = await start();
+      let resolve!: (response: Response) => void;
+      fetchMock.mockImplementationOnce(() => new Promise<Response>(done => { resolve = done; }));
+      ws.receive(timeout);
+      await jest.advanceTimersByTimeAsync(2);
+      client.disconnect();
+      resolve(quoteTokenResponse('late'));
+      await jest.advanceTimersByTimeAsync(10);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
   it('re-authorizes with a new quote token and resubscribes after the socket drops', async () => {
     const { client, ws: first } = await connectClient();
     client.subscribe(['SPY', 'SPY261120C00500000']);

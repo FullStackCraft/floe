@@ -1,3 +1,4 @@
+import { startHeartbeatClock } from './dxLinkHeartbeat';
 import { NormalizedOption, NormalizedTicker, OptionType } from '../../types';
 import { parseOCCSymbol } from '../../utils/occ';
 import {
@@ -354,8 +355,10 @@ export class TastyTradeClient extends BaseBrokerClient {
   /** Map from OCC symbol to streamer symbol */
   private occToStreamerMap: Map<string, string> = new Map();
 
-  /** Keepalive interval handle */
-  private keepaliveInterval: ReturnType<typeof setInterval> | null = null;
+  private stopClock?: () => void;
+  private lastHeartbeat = 0;
+  private lastReceived = 0;
+  private readonly heartbeatMs = 20_000;
 
   /**
    * Whether AUTH has been sent on the current socket. The server's first
@@ -376,8 +379,9 @@ export class TastyTradeClient extends BaseBrokerClient {
   /** Set by disconnect() so a closing socket doesn't trigger a reconnect */
   private intentionalDisconnect: boolean = false;
 
-  /** Whether a reconnect loop is running */
-  private reconnecting: boolean = false;
+  /** Invalidate in-flight token requests and backoff waits on disconnect or a new connect. */
+  private session = 0;
+  private reconnectingSession?: number;
 
   /** Keepalive timeout in seconds */
   private readonly keepaliveTimeoutSeconds: number = 60;
@@ -470,7 +474,7 @@ export class TastyTradeClient extends BaseBrokerClient {
    */
   async connect(): Promise<void> {
     this.intentionalDisconnect = false;
-    await this.openStream();
+    await this.openStream(++this.session);
   }
 
   /**
@@ -478,6 +482,7 @@ export class TastyTradeClient extends BaseBrokerClient {
    */
   disconnect(): void {
     this.intentionalDisconnect = true;
+    this.session++;
     const hadSocket = this.ws !== null;
 
     this.failPendingConnect(new Error('Client disconnect'));
@@ -613,8 +618,9 @@ export class TastyTradeClient extends BaseBrokerClient {
   /**
    * Fetches a quote token and opens an authorized DxLink socket.
    */
-  private async openStream(): Promise<void> {
+  private async openStream(session: number): Promise<void> {
     const quoteTokenData = await this.getQuoteToken();
+    if (session !== this.session) throw new Error('DxLink connection cancelled');
     this.quoteToken = quoteTokenData.token;
     this.dxLinkUrl = quoteTokenData.url;
 
@@ -991,32 +997,41 @@ export class TastyTradeClient extends BaseBrokerClient {
     return streamerSymbol;
   }
 
-  /**
-   * Starts keepalive interval.
-   */
   private startKeepalive(): void {
     this.stopKeepalive();
-
-    // Send keepalive every 30 seconds (half of timeout)
-    this.keepaliveInterval = setInterval(() => {
-      if (this.connected && this.ws) {
-        const keepalive: DxLinkKeepaliveMessage = {
-          type: 'KEEPALIVE',
-          channel: 0,
-        };
-        this.sendMessage(keepalive);
+    const socket = this.ws;
+    this.lastHeartbeat = this.lastReceived = Date.now();
+    const tick = () => {
+      if (socket === this.ws) this.sendHeartbeatIfDue();
+    };
+    this.stopClock = startHeartbeatClock(this.heartbeatMs, tick, () => {
+      if (socket !== this.ws || !this.authorized) return;
+      if (socket?.readyState !== WebSocket.OPEN || Date.now() - this.lastReceived >= this.keepaliveTimeoutSeconds * 1000) {
+        this.recoverStream('Stale DxLink stream on resume');
+      } else {
+        tick();
       }
-    }, 30000);
+    });
   }
 
-  /**
-   * Stops keepalive interval.
-   */
+  private sendHeartbeatIfDue(): void {
+    if (!this.authorized || this.ws?.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    if (now - this.lastHeartbeat < this.heartbeatMs) return;
+    const keepalive: DxLinkKeepaliveMessage = { type: 'KEEPALIVE', channel: 0 };
+    this.sendMessage(keepalive);
+    this.lastHeartbeat = now;
+  }
+
   private stopKeepalive(): void {
-    if (this.keepaliveInterval) {
-      clearInterval(this.keepaliveInterval);
-      this.keepaliveInterval = null;
-    }
+    this.stopClock?.();
+    this.stopClock = undefined;
+  }
+
+  private recoverStream(reason: string): void {
+    this.teardownSocket(reason);
+    this.emit('disconnected', { reason });
+    if (!this.intentionalDisconnect) this.attemptReconnect();
   }
 
   /**
@@ -1031,7 +1046,10 @@ export class TastyTradeClient extends BaseBrokerClient {
       return;
     }
 
+    this.lastReceived = Date.now();
     try {
+      // Inbound traffic can still run while page timers are throttled.
+      if (message.type !== 'ERROR' && message.type !== 'AUTH_STATE') this.sendHeartbeatIfDue();
       switch (message.type) {
         case 'SETUP':
           // no op; the server will send it's own first AUTH_STATE UNAUTHORIZED message right after
@@ -1094,11 +1112,7 @@ export class TastyTradeClient extends BaseBrokerClient {
       // Authorization lost on a live stream (e.g. the quote token expired).
       // Reconnect with a fresh quote token; subscriptions are kept.
       this.log('DxLink authorization lost, reconnecting');
-      this.teardownSocket('Authorization lost');
-      this.emit('disconnected', { reason: 'DxLink authorization lost' });
-      if (!this.intentionalDisconnect) {
-        this.attemptReconnect();
-      }
+      this.recoverStream('DxLink authorization lost');
       return;
     }
 
@@ -1396,6 +1410,10 @@ export class TastyTradeClient extends BaseBrokerClient {
    * Handles DxLink error messages.
    */
   private handleError(message: DxLinkErrorMessage): void {
+    if (this.authorized && message.error === 'TIMEOUT' && /KEEPALIVE/i.test(message.message)) {
+      this.recoverStream('DxLink KEEPALIVE timeout');
+      return;
+    }
     this.reportError(new Error(`DxLink error: ${message.error} - ${message.message}`));
   }
 
@@ -1408,11 +1426,12 @@ export class TastyTradeClient extends BaseBrokerClient {
    * access token) and after maxReconnectAttempts.
    */
   private async attemptReconnect(): Promise<void> {
-    if (this.reconnecting) return;
-    this.reconnecting = true;
+    const session = this.session;
+    if (this.reconnectingSession === session) return;
+    this.reconnectingSession = session;
 
     try {
-      while (!this.intentionalDisconnect) {
+      while (session === this.session && !this.intentionalDisconnect) {
         if (this.reconnectAttempts >= this.maxReconnectAttempts) {
           this.emit('error', new Error('Max reconnection attempts reached'));
           return;
@@ -1424,12 +1443,13 @@ export class TastyTradeClient extends BaseBrokerClient {
         this.log(`Reconnection attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts} in ${delay}ms`);
 
         await this.sleep(delay);
-        if (this.intentionalDisconnect) return;
+        if (session !== this.session || this.intentionalDisconnect) return;
 
         try {
-          await this.openStream();
+          await this.openStream(session);
           return;
         } catch (error) {
+          if (session !== this.session) return;
           const err = error instanceof Error ? error : new Error(String(error));
           if (err instanceof TastyTradeApiError && (err.status === 401 || err.status === 403)) {
             this.emit('error', err);
@@ -1439,7 +1459,7 @@ export class TastyTradeClient extends BaseBrokerClient {
         }
       }
     } finally {
-      this.reconnecting = false;
+      if (this.reconnectingSession === session) this.reconnectingSession = undefined;
     }
   }
 
