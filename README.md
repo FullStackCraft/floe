@@ -23,6 +23,19 @@ The same library that is used in [Full Stack Craft's](https://fullstackcraft.com
 
 ## Features
 
+Compare Gaussian, lognormal (default) and option-implied terminal densities in [Price Curves](https://fullstackcraft.github.io/floe/examples/price-curves). Reuse the exact P&L coordinates for an overlay.
+
+```typescript
+import { calculatePriceCurve } from '@fullstackcraftllc/floe';
+
+const price = calculatePriceCurve(market, {
+  evaluationTimestamp: expirationTimestamp,
+  volatility: 0.25,
+  spots: pnl.points.map(p => p.spot),
+});
+console.log(price.expectedMoves.oneSigma);
+```
+
 - **Black-Scholes Pricing** - Fast, accurate options pricing
 - **Profit and loss** - Price stock and option strategies across spot, time and volatility. Calculate exact expiration bounds, break-evens, compact screener batches and transferable scenario surfaces. [Examples and interactive simulators](https://fullstackcraft.github.io/floe/examples/profit-and-loss) · [API reference](https://fullstackcraft.github.io/floe/documentation/api-reference#profit-and-loss)
 - **Trade Metrics and Margin** - Probability of profit, expected value, Kelly fraction and reward-to-risk for any position, plus Reg T strategy-based margin. [Examples and interactive screener](https://fullstackcraft.github.io/floe/examples/trade-metrics-and-margin) · [API reference](https://fullstackcraft.github.io/floe/documentation/api-reference#trade-metrics)

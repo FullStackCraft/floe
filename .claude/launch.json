@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "option-screener",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "/Users/chris/enterprise/fscf/option-screener.com", "run", "dev", "--", "-p", "3200"],
+      "port": 3200
+    }
+  ]
+}

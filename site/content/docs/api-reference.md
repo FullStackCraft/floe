@@ -1529,3 +1529,38 @@ console.log(margin.initialRequirement, margin.netRequirement, margin.components)
 The maximum potential loss nets the options' intrinsic values at every strike in the spread and takes the greatest loss. Each short pairs with a long of the same type that expires on or after it. The result is the lower of the paired treatment and margining every leg separately.
 
 `initialRequirement` includes 100% of short option proceeds where the rule does. `netRequirement` subtracts the proceeds that may be applied, which leaves the cash the position calls for. Proceeds from a cash-secured put are not applied. `components` lists each rule with its legs and amount. Option values are the legs' entry prices, and the underlying value is `market.spot`. Maintenance margin, portfolio margin, box-spread loan value and account-level minimums are not included.
+
+## Price curves
+
+`calculatePriceCurve(market: PriceMarketContext, options: PriceCurveOptions): PriceCurveResult` models the terminal price at one instant. The CDF gives the probability of finishing at or below a price. It does not measure the probability of touching that price before expiry.
+
+Supply a P&L market context with positive `spot`, `asOfTimestamp` and annual decimal `riskFreeRate`. Set `evaluationTimestamp` strictly after the reference time. Both timestamps are epoch milliseconds on a 365-day basis.
+
+```typescript
+const market = { spot: 200, asOfTimestamp: Date.now(), riskFreeRate: 0.04 };
+const evaluationTimestamp = market.asOfTimestamp + 30 * 86400000;
+const grid = { evaluationTimestamp, priceRange: { min: 150, max: 250, points: 500 } };
+const lognormal = calculatePriceCurve(market, { ...grid, volatility: 0.25 });
+const gaussian = calculatePriceCurve(market, {
+  ...grid, volatility: 0.25, model: { kind: 'gaussian', drift: 0.02 }
+});
+// callOptions contains normalized calls expiring at evaluationTimestamp.
+const implied = calculatePriceCurve(market, { ...grid, model: { kind: 'implied', callOptions } });
+```
+
+### Model inputs
+
+- **Lognormal** (default) uses geometric Brownian motion. Set `model: { kind: 'lognormal', drift: market.riskFreeRate - dividendYield }` for risk-neutral carry.
+- **Gaussian** uses arithmetic Brownian motion with annual absolute volatility equal to spot times volatility. Negative outcomes remain in the distribution even though plots start at zero or above.
+- Both require positive annual decimal volatility and default to zero drift. Use `computeImpliedVolatility(nearTermOptions, market.spot, market.riskFreeRate).impliedVolatility` or `computeRealizedVolatility(observations).realizedVolatility` as the volatility input after checking for a positive estimate.
+- **Implied** accepts at least three distinct strikes for one underlying and expiration. Use European-style call quotes with nonnegative bids and positive, uncrossed asks. The estimate uses midpoints, clips negative curvature, and assumes zero density at and beyond the outer strikes. It is risk-neutral and conditional on observed coverage. Sparse or noisy quotes and missing tails can distort extreme intervals. No volatility input is needed.
+
+### Grid and results
+
+Choose `priceRange` or strictly increasing nonnegative `spots` (including typed arrays). Omit both for 500 samples over the central three-sigma interval clipped at zero, or the full implied strike range. Pass `spots: pnl.points.map(p => p.spot)` for an exact overlay. Invalid inputs and zero recoverable implied mass raise a RangeError.
+
+Each `PricePoint` contains `spot`, `density` per price unit and `cdf`. Subtract two CDF values to find the intervening probability. `coveredProbability` uses the first and last samples. Changing the grid leaves the distribution unchanged.
+
+Results include the model identifier, current spot, both timestamps, sampled range, mean, median and arithmetic standard deviation. Each of `expectedMoves.oneSigma`, `twoSigma` and `threeSigma` gives lower and upper equal-tail quantiles and central probability (about 68.27%, 95.45% and 99.73%). Skewed intervals can be asymmetric.
+
+Parametric results include `volatility` and `drift`. Implied `diagnostics` report `rawMass` after clipping and before normalization, `clippedStrikes`, `minStrike` and `maxStrike`. The separate discrete implied PDF API is unchanged.

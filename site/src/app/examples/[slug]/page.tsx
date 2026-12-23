@@ -1,3 +1,4 @@
+import { PriceCurves } from "@/components/PriceCurves";
 import { MetricsExamples } from "@/components/MetricsExamples";
 import { PnLExamples } from "@/components/PnLExamples";
 import Link from "next/link";
@@ -48,6 +49,7 @@ export default async function ExamplePage({ params }: PageProps) {
               dangerouslySetInnerHTML={{ __html: highlightedHtml }} 
             />
             {slug === "profit-and-loss" && <PnLExamples />}
+            {slug === "price-curves" && <PriceCurves />}
             {slug === "trade-metrics-and-margin" && <MetricsExamples />}
           </article>
 

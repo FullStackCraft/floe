@@ -54,7 +54,7 @@ The mathematical foundation of \texttt{floe} rests upon the seminal work of Blac
 
 \section{Paper Structure}
 
-The remainder of this paper is organized as follows. Section~\ref{sec:realtime-dealer-exposure-calculations}, the main focus of this paper, describes our process of calculating in real-time a smoothed implied volatility surface, live open interest, and the dealer exposures derived from them. Subsequent sections detail the Black-Scholes Greeks calculations, implied probability distributions, and the exposure-adjusted PDF framework. Section~\ref{sec:hedge-flow} introduces hedge flow analysis: the hedge impulse curve for instantaneous dealer response modeling and the charm integral for time-decay pressure quantification. Section~\ref{sec:iv-rv} develops model-free implied volatility using the variance swap methodology and tick-based realized volatility for intraday variance risk premium analysis. All following sections detail additional analytics that \texttt{floe} can compute.
+The remainder of this paper is organized as follows. Section~\ref{sec:realtime-dealer-exposure-calculations}, the main focus of this paper, describes our process of calculating in real-time a smoothed implied volatility surface, live open interest, and the dealer exposures derived from them. Subsequent sections detail the Black-Scholes Greeks calculations, implied probability distributions, and the exposure-adjusted PDF framework. Section~\ref{sec:hedge-flow} introduces hedge flow analysis: the hedge impulse curve for instantaneous dealer response modeling and the charm integral for time-decay pressure quantification. Section~\ref{sec:iv-rv} develops model-free implied volatility using the variance swap methodology and tick-based realized volatility for intraday variance risk premium analysis. The final analytics sections cover shares needed to cover, terminal price distributions, position profit and loss, and the volatility assumptions used to reprice options.
 
 \section{Real-time Dealer Exposure Calculations}
 \label{sec:realtime-dealer-exposure-calculations}
@@ -874,6 +874,150 @@ The sign indicates directional pressure:
 \end{itemize}
 
 This method assumes equal weighting of exposure across all strikes, and that the hedge will be perfectly (and exclusively) executed by buying or selling shares of the underlying.
+
+\section{Terminal Price Curves}
+For spot $S$, annual volatility $\sigma$, drift $\mu$ (zero by default),
+$T$ measured in 365-day years and $Z$ standard normal, the Gaussian
+and default lognormal models respectively use
+\[
+ S_T=S(1+\mu T+\sigma\sqrt{T}Z),\qquad
+ S_T=S\exp((\mu-\sigma^2/2)T+\sigma\sqrt{T}Z).
+\]
+Gaussian mass below zero remains in the CDF even on nonnegative grids.
+For European call midpoints $C_i$ at increasing strikes $K_i$, define
+$h_i=K_{i+1}-K_i$ and $s_i=(C_{i+1}-C_i)/h_i$. The continuous
+Breeden--Litzenberger estimate uses interior ordinates
+\[
+ f_i=e^{rT}\max\left(0,\frac{2(s_i-s_{i-1})}{h_i+h_{i-1}}\right).
+\]
+Set both endpoints and exterior density to zero. Normalize the linear
+interpolant by its trapezoidal integral and integrate each segment to
+obtain the CDF and moments. Clipping can change total mass. This
+risk-neutral estimate depends on strike coverage, especially in the tails.
+
+For $k=1,2,3$, the equal-tail interval has endpoints
+$F^{-1}(\Phi(-k))$ and $F^{-1}(\Phi(k))$, where $\Phi$ is the standard
+normal CDF. These generally differ from the mean plus or minus $k$
+arithmetic standard deviations. A display window $[a,b]$ captures
+$F(b)-F(a)$ without changing the model.
+
+\section{P\&L Curves and Surfaces}
+\label{sec:pnl-curves}
+
+A price curve describes where the underlying may finish. A profit and
+loss (P\&L) curve gives the dollar outcome of a position at each of those
+prices. For example, one long call with a \$100 strike, a \$3 premium and
+a 100-share multiplier breaks even at \$103 at expiration. At \$105 it
+earns \$200 before fees. Before expiration, the same call can be worth
+more than its \$5 intrinsic value because it still has time remaining.
+
+\subsection{Valuing a position}
+Let $s$ be the scenario spot, $t$ the evaluation time, and $h$ an additive
+shift in annualized implied volatility (IV). For leg $i$, let $n_i$ denote
+signed quantity, $M_i$ the multiplier, $p_i$ the entry price per unit,
+and $V_i$ the scenario value per unit. With total fees $F$,
+\[
+  \Pi(s,t,h)=\sum_i n_i M_i\bigl[V_i(s,t,h)-p_i\bigr]-F.
+\]
+Long quantities are positive and short quantities negative. Shares have
+$M_i=1$ and $V_i=s$. Option contracts default to $M_i=100$. For an
+option with strike $K_i$ and expiry $T_i$, set $\eta_i=1$ for calls
+and $\eta_i=-1$ for puts. At expiry,
+\[
+  V_i(s,T_i,h)=\max\{\eta_i(s-K_i),0\}.
+\]
+Before expiry, \texttt{floe} uses the Black--Scholes value with remaining
+time $T_i-t$ in years, the market rate and dividend yield, and the
+scenario IV from Section~\ref{sec:pnl-vol}. Evaluation runs from the
+reference time through the first option expiration. At that horizon a
+calendar spread combines intrinsic value on the expiring leg with a
+model price on the longer leg. Its P\&L still depends on IV.
+
+\subsection{Curves, break-evens and surfaces}
+\texttt{calculatePnLCurve} varies $s$ at fixed $t$ and $h$. For shares
+and for positions whose options all expire at the evaluation time, the
+payoff is piecewise linear. Its slope can change only at a strike.
+Solving each segment gives exact break-even prices or entire zero-profit
+intervals. The outer segments determine whether profit or loss is
+unbounded. With live options, the engine searches numerically for roots
+over a finite domain. Sampled extrema describe only the evaluated grid.
+
+The ordinary curve adds in-range reference spot, strikes and detected
+break-even coordinates to the requested grid. For an overlay, pass the
+resulting spot coordinates to \texttt{calculatePriceCurve} at the same
+future horizon. Plot dollars and density per dollar on separate axes.
+
+\texttt{calculatePnLSurface} varies any two of spot, evaluation time and
+IV shift while holding the third fixed. For example, a spot--time surface
+at shift $h$ has entries $P_{ji}=\Pi(s_i,t_j,h)$. Each row is a spot
+curve at one time. The output stores rows consecutively, with the
+horizontal coordinate varying fastest. A spot--shift surface shows how
+the same position responds to a volatility shock at each price.
+
+\section{Volatility Models for P\&L}
+\label{sec:pnl-vol}
+
+The price distribution describes uncertainty in the underlying. The
+P\&L volatility model sets the IV used to reprice each unexpired option
+at a given scenario. For example, a trader can overlay a lognormal
+price distribution on a sticky-strike P\&L curve. At a common expiration
+the payoff is independent of the chosen IV model.
+
+\subsection{Reference smile and baseline}
+Write $S_0$ for reference spot, $K$ for strike, $\tau_0$ for the original
+time to expiry, $\tau$ for remaining time and $u=\tau_0-\tau$ for elapsed
+time, all in 365-day years. Let $I(k,v)$ be the reference IV at strike
+$k$ and tenor $v$ for the relevant option side. Calls and puts use
+separate smiles. The engine prefers smoothed IVs, converts percentage
+quotes to decimals and interpolates linearly in strike. Between tenors
+$v_1$ and $v_2$ it interpolates total variance. With
+$w=(v-v_1)/(v_2-v_1)$,
+\[
+ I(k,v)^2=\frac{(1-w)v_1 I(k,v_1)^2+w v_2 I(k,v_2)^2}{v}.
+\]
+Outside the quoted strike or tenor range the nearest boundary IV is
+used. The baseline $\sigma_0$ is the leg's explicit IV if supplied,
+otherwise $I(K,\tau_0)$. Built-in models require a baseline.
+
+\subsection{Constant and sticky models}
+The following rules give the IV $b$ before the common shift.
+\begin{description}
+\item[Constant (\texttt{constant}).] The default holds $b=\sigma_0$
+fixed as spot and time change.
+\item[Sticky strike (\texttt{stickyStrike}).] Set $b=I(K,\tau_0)$.
+This can differ from constant IV when the leg carries an explicit IV
+different from the surface quote.
+\item[Sticky moneyness.] The \texttt{stickyMoneyness} model uses
+$b=I(K^*,\tau_0)$, where $K^*=KS_0/s$. This preserves the ratio
+$K^*/S_0=K/s$. For example, if spot rises from 100 to 110, a 110-strike
+option takes its IV from the original 100 strike.
+\end{description}
+Both sticky models require a smile for the option side. Relative models
+require $S_0>0$. At zero scenario spot, $K^*$ selects the upper strike
+boundary.
+
+\subsection{Coupled and dynamic models}
+Define the log return $r_s=\log(\max\{s/S_0,10^{-8}\})$ and log
+moneyness $m=\log(K/S_0)-r_s$. Both models use
+\[
+ b=B+\beta_r r_s+\beta_a |r_s|+\kappa m+\gamma m^2+d u.
+\]
+The \texttt{coupled} model starts from $B=\sigma_0$. The
+\texttt{dynamic} model uses $B=I(K^*,\tau)$ when a smile is available,
+falling back to $\sigma_0$ otherwise. Unlike sticky moneyness, dynamic
+IV follows the remaining tenor as the option ages.
+
+The coefficients correspond respectively to \texttt{betaReturn},
+\texttt{betaAbsReturn}, \texttt{skew}, \texttt{curvature} and
+\texttt{annualDrift}. Each defaults to zero. For example, with
+$\beta_r=-0.5$, a log return of $-0.02$ adds one volatility point
+when the other coefficients are zero.
+
+\subsection{Applying a scenario shift}
+A custom \texttt{volatilityResolver} can supply $b$ in place of the
+built-in rules. In all cases the final IV is
+$\sigma=\max\{0,b+h\}$. A shift of $0.05$ raises a 20\% IV to 25\%.
+The shift defaults to zero. Expiring legs bypass this calculation.
 
 \section{Future Work}
 

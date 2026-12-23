@@ -214,3 +214,4 @@ export * from './pnl';
 
 // Trade metrics and strategy-based margin
 export * from './metrics';
+export * from './price';

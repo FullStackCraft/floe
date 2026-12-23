@@ -87,3 +87,20 @@ console.log(curve.expirationStatistics?.maxLoss); // { kind: 'finite', amount: 3
 ```
 
 Explore all strategies, volatility models and simulator controls in [Profit & Loss Analysis](../examples/profit-and-loss), and probability of profit, expected value, Kelly sizing and Reg T margin in [Trade Metrics & Margin](../examples/trade-metrics-and-margin).
+
+## Overlay a terminal price curve
+
+Use the payoff above as the source of coordinates. P&L adds strikes and other significant prices to its grid, so passing its final spots keeps every point aligned.
+
+```typescript
+import { calculatePriceCurve } from '@fullstackcraftllc/floe';
+
+const price = calculatePriceCurve(
+  { spot: 354, asOfTimestamp: now, riskFreeRate: 0.04 },
+  { evaluationTimestamp: expirationTimestamp, volatility: 0.25,
+    spots: curve.points.map(p => p.spot) }
+);
+console.log(price.expectedMoves.oneSigma, price.coveredProbability);
+```
+
+Plot density on a second vertical axis. Try the [Price Curves example](../examples/price-curves) to compare all three models.
